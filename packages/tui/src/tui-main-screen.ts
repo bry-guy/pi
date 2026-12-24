@@ -723,6 +723,7 @@ export class TuiMainScreen extends TuiBase implements TUI {
 	private positionHardwareCursor(cursorPos: { row: number; col: number } | null, totalLines: number): void {
 		if (!cursorPos || totalLines <= 0) {
 			this.terminal.hideCursor();
+			this.sendLocalEchoHint(false);
 			return;
 		}
 
@@ -751,5 +752,6 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		} else {
 			this.terminal.hideCursor();
 		}
+		this.sendLocalEchoHint(true);
 	}
 }

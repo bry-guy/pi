@@ -110,6 +110,8 @@ export {
 } from "./keys.ts";
 // LaTeX rendering
 export { type RenderLatexOptions, renderLatex } from "./latex.ts";
+// Local echo hints (OSC 7600)
+export { formatLocalEchoHint, type LocalEchoCaretRow, type LocalEchoHint } from "./local-echo-hints.ts";
 // Native platform integration
 export { getNativeClipboard, type NativeClipboard } from "./native-platform.ts";
 export { oklabToOkhslLightness } from "./oklab.ts";

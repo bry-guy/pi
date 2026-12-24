@@ -4,6 +4,7 @@
 
 import { performance } from "node:perf_hooks";
 import { isKeyRelease, matchesKey } from "./keys.ts";
+import type { LocalEchoCaretRow } from "./local-echo-hints.ts";
 import type { Terminal } from "./terminal.ts";
 import {
 	parseOscColorResponse,
@@ -138,6 +139,13 @@ export interface Component {
 
 	/** Optional handler for keyboard input when component has focus. */
 	handleInput?(data: string): void;
+
+	/**
+	 * The caret's row of the last render, for the terminal's local echo hints (OSC 7600). Implemented by
+	 * components that draw a plain, single-caret text field. Undefined when there is nothing to predict,
+	 * such as without focus or in a masked field.
+	 */
+	getLocalEchoCaretRow?(): LocalEchoCaretRow | undefined;
 
 	/** Optional normalized mouse handler. */
 	handleMouse?(event: TuiMouseEvent): TuiMouseEventResult | undefined;
@@ -1364,6 +1372,19 @@ export abstract class TuiBase extends Container implements TUI {
 		this.suspendSignalListening = listen;
 		if (listen) process.on("SIGTSTP", this.suspendSignalListener);
 		else process.off("SIGTSTP", this.suspendSignalListener);
+	}
+
+	/**
+	 * Tell the terminal what typing will do (OSC 7600). Written last in a frame, with the cursor at the
+	 * caret: a hint describes the frame it ends, and the terminal predicts nothing while the cursor is
+	 * elsewhere. `caretPlaced` is false for a frame that drew no cursor.
+	 */
+	protected sendLocalEchoHint(caretPlaced: boolean): void {
+		// An overlay may cover the field's row, and its own fields are no more predictable than a selector's.
+		const row = caretPlaced && !this.hasOverlay() ? this.focusedComponent?.getLocalEchoCaretRow?.() : undefined;
+		this.terminal.setLocalEchoHint?.(
+			row === undefined ? undefined : { ...row, caret: this.showHardwareCursor ? "terminal" : "program" },
+		);
 	}
 
 	private queryCellSize(): void {

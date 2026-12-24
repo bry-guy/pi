@@ -1,6 +1,7 @@
 import { getKeybindings } from "../keybindings.ts";
 import { decodePrintableKey } from "../keys.ts";
 import { KillRing } from "../kill-ring.ts";
+import type { LocalEchoCaretRow } from "../local-echo-hints.ts";
 import {
 	type Component,
 	CURSOR_MARKER,
@@ -14,6 +15,9 @@ import { getGraphemeSegmenter, isWhitespaceChar, sliceByColumn, truncateToWidth,
 import { findWordBackward, findWordForward } from "../word-navigation.ts";
 
 const segmenter = getGraphemeSegmenter();
+
+/** Every op of a local echo hint: this field inserts, erases and moves one character at a time. */
+const LOCAL_ECHO_OPS = "ibdme";
 
 interface InputState {
 	value: string;
@@ -36,6 +40,8 @@ export class Input implements Component, Focusable {
 	private readonly placeholder: string;
 	private readonly placeholderStyle: (text: string) => string;
 	private renderedStartColumn = 0;
+	/** The caret's row of the last render, see getLocalEchoCaretRow(). */
+	private caretRow: LocalEchoCaretRow | undefined;
 	public onSubmit?: (value: string) => void;
 	public onEscape?: () => void;
 
@@ -420,11 +426,16 @@ export class Input implements Component, Focusable {
 		// No cached state to invalidate currently
 	}
 
+	getLocalEchoCaretRow(): LocalEchoCaretRow | undefined {
+		return this.caretRow;
+	}
+
 	render(width: number): string[] {
 		// Calculate visible window
 		const availableWidth = width - visibleWidth(this.prompt);
 
 		if (availableWidth <= 0) {
+			this.caretRow = undefined;
 			return [truncateToWidth(this.prompt, width, "")];
 		}
 
@@ -434,6 +445,8 @@ export class Input implements Component, Focusable {
 			const atCursor = graphemes[0]?.segment ?? " ";
 			const afterCursor = placeholder.slice(atCursor.length);
 			const marker = this.focused ? CURSOR_MARKER : "";
+			// A placeholder is a field without text: the terminal blanks what it covers when typing starts.
+			this.caretRow = this.focused ? { before: 0, after: 0, room: availableWidth, ops: LOCAL_ECHO_OPS } : undefined;
 			const cursorChar = renderFakeCursor(this.placeholderStyle(atCursor));
 			const textWithCursor = marker + cursorChar + this.placeholderStyle(afterCursor);
 			const padding = " ".repeat(Math.max(0, availableWidth - visibleWidth(textWithCursor)));
@@ -478,6 +491,19 @@ export class Input implements Component, Focusable {
 				cursorDisplay = 0;
 			}
 		}
+
+		// Horizontal scrolling moves the whole row under the caret, which no op describes, so a scrolled
+		// field is not hinted. Without it, w stops inserts before the text reaches the width that scrolls.
+		const beforeCaret = visibleWidth(this.value.slice(0, this.cursor));
+		this.caretRow =
+			this.focused && totalWidth < availableWidth
+				? {
+						before: beforeCaret,
+						after: visibleWidth(this.value.slice(this.cursor)),
+						room: availableWidth - beforeCaret,
+						ops: LOCAL_ECHO_OPS,
+					}
+				: undefined;
 
 		// Build line with fake cursor
 		// Insert cursor character at cursor position

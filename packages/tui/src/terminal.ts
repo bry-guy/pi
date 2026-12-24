@@ -1,6 +1,13 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { setKittyProtocolActive } from "./keys.ts";
+import {
+	formatLocalEchoHint,
+	isLocalEchoHintReply,
+	LOCAL_ECHO_HINT_OFF,
+	LOCAL_ECHO_HINT_QUERY,
+	type LocalEchoHint,
+} from "./local-echo-hints.ts";
 import { isNativeModifierPressed } from "./native-modifiers.ts";
 import { getNativePlatformHelper } from "./native-platform.ts";
 import {
@@ -137,6 +144,13 @@ export interface Terminal {
 	 * status is re-sent when support is confirmed or the terminal restarts.
 	 */
 	setProgramStatus(status: ProgramStatus): void;
+
+	/**
+	 * Tell the terminal what typing will do at the cursor (OSC 7600), or that there is no text field to
+	 * predict in. Sent only to terminals that answered the startup query. The renderer calls it last in
+	 * every frame, with the cursor at the caret.
+	 */
+	setLocalEchoHint?(hint: LocalEchoHint | undefined): void;
 }
 
 const DEFAULT_ESCAPE_TIMEOUT_MS = 10;
@@ -181,6 +195,10 @@ export class ProcessTerminal implements Terminal {
 	private programStatusSupported = false;
 	/** The support query was sent and its DA1 sentinel has not arrived yet. */
 	private programStatusQueryPending = false;
+	/** The terminal answered the local echo hint query. */
+	private localEchoSupported = false;
+	/** A hint was sent and not yet ended, so the terminal needs an off before another program draws. */
+	private localEchoHintSent = false;
 	private writeLogPath = (() => {
 		const env = process.env.PI_TUI_WRITE_LOG || "";
 		if (!env) return "";
@@ -258,6 +276,10 @@ export class ProcessTerminal implements Terminal {
 				}
 				return;
 			}
+			if (isLocalEchoHintReply(sequence)) {
+				this.localEchoSupported = true;
+				return;
+			}
 			const negotiation = this.readKeyboardProtocolNegotiationSequence(sequence);
 			if (negotiation === "pending") {
 				this.scheduleKeyboardProtocolNegotiationBufferFlush();
@@ -309,7 +331,11 @@ export class ProcessTerminal implements Terminal {
 		this.programStatusSupported = programStatusOverride === "1";
 		this.programStatusQueryPending = programStatusOverride !== "1" && programStatusOverride !== "0";
 		const programStatusQuery = this.programStatusQueryPending ? PROGRAM_STATUS_QUERY : "";
-		process.stdout.write(`${KITTY_KEYBOARD_PROTOCOL_QUERY}${programStatusQuery}${DEVICE_ATTRIBUTES_QUERY}`);
+		this.localEchoSupported = false;
+		this.localEchoHintSent = false;
+		process.stdout.write(
+			`${KITTY_KEYBOARD_PROTOCOL_QUERY}${programStatusQuery}${LOCAL_ECHO_HINT_QUERY}${DEVICE_ATTRIBUTES_QUERY}`,
+		);
 		this.writeProgramStatus();
 	}
 
@@ -488,6 +514,9 @@ export class ProcessTerminal implements Terminal {
 		}
 		this.programStatusSupported = false;
 		this.programStatusQueryPending = false;
+		// start() asks again.
+		this.writeLocalEchoHintOff();
+		this.localEchoSupported = false;
 
 		// Disable bracketed paste mode
 		process.stdout.write("\x1b[?2004l");
@@ -535,6 +564,7 @@ export class ProcessTerminal implements Terminal {
 	restoreOnExit(before: string, after: string): void {
 		let sequence = before;
 		if (this.progressInterval) sequence += TERMINAL_PROGRESS_CLEAR_SEQUENCE;
+		if (this.localEchoHintSent) sequence += LOCAL_ECHO_HINT_OFF;
 		sequence += "\x1b[?2004l";
 		if (this.keyboardProtocolPushed || this._kittyProtocolActive) sequence += "\x1b[<u";
 		if (this._modifyOtherKeysActive) sequence += "\x1b[>4;0m";
@@ -606,6 +636,26 @@ export class ProcessTerminal implements Terminal {
 	setProgramStatus(status: ProgramStatus): void {
 		this.programStatus = status.state === "clear" ? undefined : status;
 		if (this.programStatusSupported) process.stdout.write(formatProgramStatus(status));
+	}
+
+	setLocalEchoHint(hint: LocalEchoHint | undefined): void {
+		if (!this.localEchoSupported) return;
+		if (!hint) {
+			this.writeLocalEchoHintOff();
+			return;
+		}
+		this.localEchoHintSent = true;
+		process.stdout.write(formatLocalEchoHint(hint));
+	}
+
+	/**
+	 * End a live hint. A hint left behind would let the terminal draw what is typed into whatever owns
+	 * the terminal next, such as a password prompt (spec 4.5).
+	 */
+	private writeLocalEchoHintOff(): void {
+		if (!this.localEchoHintSent) return;
+		this.localEchoHintSent = false;
+		process.stdout.write(LOCAL_ECHO_HINT_OFF);
 	}
 
 	private writeProgramStatus(): void {

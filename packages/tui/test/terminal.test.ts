@@ -139,7 +139,7 @@ describe("ProcessTerminal Kitty keyboard protocol negotiation", () => {
 	it("queries Kitty mode before enabling modifyOtherKeys fallback", () => {
 		const harness = setupNegotiation();
 		try {
-			assert.equal(harness.writes[0], "\x1b[>7u\x1b[?u\x1b]7501;?\x1b\\\x1b[c");
+			assert.equal(harness.writes[0], "\x1b[>7u\x1b[?u\x1b]7501;?\x1b\\\x1b]7600;?\x1b\\\x1b[c");
 			assert.equal(harness.writes.includes("\x1b[>4;2m"), false);
 			assert.equal(harness.terminal.kittyProtocolActive, false);
 		} finally {
@@ -300,7 +300,7 @@ describe("ProcessTerminal Kitty keyboard protocol negotiation", () => {
 			withOverride("1", () => {
 				const harness = setupNegotiation();
 				try {
-					assert.equal(harness.writes[0], "\x1b[>7u\x1b[?u\x1b[c");
+					assert.equal(harness.writes[0], "\x1b[>7u\x1b[?u\x1b]7600;?\x1b\\\x1b[c");
 					harness.terminal.setProgramStatus({ state: "working", app: "pi" });
 					assert.equal(harness.writes.at(-1), working);
 				} finally {
@@ -310,7 +310,7 @@ describe("ProcessTerminal Kitty keyboard protocol negotiation", () => {
 			withOverride("0", () => {
 				const harness = setupNegotiation();
 				try {
-					assert.equal(harness.writes[0], "\x1b[>7u\x1b[?u\x1b[c");
+					assert.equal(harness.writes[0], "\x1b[>7u\x1b[?u\x1b]7600;?\x1b\\\x1b[c");
 					harness.terminal.setProgramStatus({ state: "working", app: "pi" });
 					assert.equal(harness.writes.includes(working), false);
 				} finally {
@@ -360,6 +360,75 @@ describe("ProcessTerminal Kitty keyboard protocol negotiation", () => {
 					harness.cleanup();
 				}
 			});
+		});
+	});
+
+	describe("local echo hints (OSC 7600)", () => {
+		const hint = { before: 2, after: 0, room: 18, ops: "ibdme", caret: "program" } as const;
+
+		it("writes nothing until the terminal answers the query", () => {
+			const harness = setupNegotiation();
+			try {
+				const writesBeforeHint = harness.writes.length;
+				harness.terminal.setLocalEchoHint(hint);
+				harness.terminal.setLocalEchoHint(undefined);
+				assert.equal(harness.writes.length, writesBeforeHint);
+			} finally {
+				harness.cleanup();
+			}
+		});
+
+		it("hints after the reply, which is not delivered as a key", () => {
+			const harness = setupNegotiation();
+			try {
+				harness.send("\x1b]7600;v=1\x1b\\");
+				assert.equal(harness.getInput(), undefined);
+
+				harness.terminal.setLocalEchoHint(hint);
+				assert.equal(harness.writes.at(-1), "\x1b]7600;b=2:a=0:w=18:o=ibdme:c=r\x1b\\");
+			} finally {
+				harness.cleanup();
+			}
+		});
+
+		it("ends a live hint once, and keeps hinting after it", () => {
+			const harness = setupNegotiation();
+			try {
+				harness.send("\x1b]7600;v=1\x1b\\");
+				harness.terminal.setLocalEchoHint(hint);
+				harness.terminal.setLocalEchoHint(undefined);
+				assert.equal(harness.writes.at(-1), "\x1b]7600;-\x1b\\");
+
+				const writesAfterOff = harness.writes.length;
+				harness.terminal.setLocalEchoHint(undefined);
+				assert.equal(harness.writes.length, writesAfterOff);
+
+				harness.terminal.setLocalEchoHint(hint);
+				assert.equal(harness.writes.at(-1), "\x1b]7600;b=2:a=0:w=18:o=ibdme:c=r\x1b\\");
+			} finally {
+				harness.cleanup();
+			}
+		});
+
+		it("ends a live hint on stop, and hints again only after a new reply", () => {
+			const harness = setupNegotiation();
+			try {
+				harness.send("\x1b]7600;v=1\x1b\\");
+				harness.terminal.setLocalEchoHint(hint);
+				harness.terminal.stop();
+				assert.ok(harness.writes.includes("\x1b]7600;-\x1b\\"));
+
+				const writesAfterStop = harness.writes.length;
+				harness.terminal.setLocalEchoHint(hint);
+				assert.equal(harness.writes.length, writesAfterStop);
+
+				(harness.terminal as unknown as { queryAndEnableKittyProtocol(): void }).queryAndEnableKittyProtocol();
+				harness.send("\x1b]7600;v=1\x1b\\");
+				harness.terminal.setLocalEchoHint(hint);
+				assert.equal(harness.writes.at(-1), "\x1b]7600;b=2:a=0:w=18:o=ibdme:c=r\x1b\\");
+			} finally {
+				harness.cleanup();
+			}
 		});
 	});
 

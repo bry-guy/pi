@@ -1806,6 +1806,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		}
 		buffer += END_SYNCHRONIZED_OUTPUT;
 		this.terminal.write(buffer);
+		this.sendLocalEchoHint(cursorPos !== null);
 
 		this.previousScreen = screen;
 		this.previousScreenWidth = width;

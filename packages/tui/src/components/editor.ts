@@ -2,6 +2,7 @@ import type { AutocompleteItem, AutocompleteProvider, AutocompleteSuggestions } 
 import { getKeybindings } from "../keybindings.ts";
 import { decodePrintableKey, matchesKey } from "../keys.ts";
 import { KillRing } from "../kill-ring.ts";
+import type { LocalEchoCaretRow } from "../local-echo-hints.ts";
 import {
 	type Component,
 	CURSOR_MARKER,
@@ -37,6 +38,16 @@ const PASTE_MARKER_SINGLE = /^\[paste #(\d+)( (\+\d+ lines|\d+ chars))?\]$/;
 /** Check if a segment is a paste marker (i.e. was merged by segmentWithMarkers). */
 function isPasteMarker(segment: string): boolean {
 	return segment.length >= 10 && PASTE_MARKER_SINGLE.test(segment);
+}
+
+/** End index of the last paste marker with a valid id in `text`, or undefined if it holds none. */
+function lastPasteMarkerEnd(text: string, validIds: Set<number>): number | undefined {
+	if (validIds.size === 0 || !text.includes("[paste #")) return undefined;
+	let end: number | undefined;
+	for (const match of text.matchAll(PASTE_MARKER_REGEX)) {
+		if (validIds.has(Number.parseInt(match[1]!, 10))) end = match.index + match[0].length;
+	}
+	return end;
 }
 
 /**
@@ -361,6 +372,9 @@ export class Editor implements Component, Focusable {
 	// Vertical scrolling support
 	private scrollOffset: number = 0;
 
+	/** The caret's row of the last render, see getLocalEchoCaretRow(). */
+	private caretRow: LocalEchoCaretRow | undefined;
+
 	// Border color (can be changed dynamically)
 	public borderColor: (str: string) => string;
 
@@ -624,6 +638,7 @@ export class Editor implements Component, Focusable {
 		// hardware cursor for IME candidate-window placement even while
 		// autocomplete (e.g. slash-command menu) is visible.
 		const emitCursorMarker = this.focused;
+		this.caretRow = emitCursorMarker ? this.describeCaretRow(layout, cursorLineIndex, layoutWidth) : undefined;
 
 		for (const layoutLine of visibleLines) {
 			let displayText = layoutLine.text;
@@ -684,6 +699,61 @@ export class Editor implements Component, Focusable {
 		}
 
 		return result;
+	}
+
+	getLocalEchoCaretRow(): LocalEchoCaretRow | undefined {
+		return this.caretRow;
+	}
+
+	/**
+	 * Describe the caret's row for local echo hints, in cells of row `cursorRow` of `layout`, which wraps
+	 * the text at `rowWidth`. In jump mode the next printable character jumps instead of inserting, so
+	 * there is nothing to predict. Backspace erases a paste marker as one unit, so the cells it may erase
+	 * end after the last marker, and Delete and the cursor keys are left out where a marker follows it.
+	 * Word wrap can pull text up from the next row into a row that gets shorter, and Home and End move to
+	 * the ends of the logical line, so ops that shorten the row need a row that ends its line, and Home
+	 * and End a row that is its whole line. Below the line's first row, the row's first word goes to the row
+	 * above if it gets shorter, and a character typed before it can join the word above and bring that down.
+	 */
+	private describeCaretRow(layout: VisualLayout, cursorRow: number, rowWidth: number): LocalEchoCaretRow | undefined {
+		const row = layout.rows[cursorRow];
+		if (!row || this.jumpMode !== null) return undefined;
+		const cursorPos = Math.max(0, Math.min(this.state.cursorCol - row.startCol, row.text.length));
+		const beforeText = row.text.slice(0, cursorPos);
+		const afterText = row.text.slice(cursorPos);
+		const before = visibleWidth(beforeText);
+		const pasteIds = this.validPasteIds();
+		const markerEnd = lastPasteMarkerEnd(beforeText, pasteIds);
+		let erasable = markerEnd === undefined ? before : visibleWidth(beforeText.slice(markerEnd));
+		const markerAfter = lastPasteMarkerEnd(afterText, pasteIds) !== undefined;
+		const line = layout.lines[row.logicalLine] ?? "";
+		const endsLine = row.startCol + row.length >= line.length;
+
+		let shortens = endsLine;
+		let excluded: string | undefined;
+		if (row.startCol > 0) {
+			const firstWord = /^\S*/.exec(row.text)![0].length;
+			if (cursorPos === 0 && !isWhitespaceChar(line[row.startCol - 1]!)) return undefined;
+			if (cursorPos === 0 || cursorPos < firstWord) excluded = " ";
+			if (cursorPos <= firstWord) shortens = false;
+			else erasable = Math.min(erasable, visibleWidth(beforeText.slice(firstWord)));
+		}
+
+		const ops = ["i"];
+		if (shortens) ops.push("b");
+		if (!markerAfter) {
+			if (shortens) ops.push("d");
+			ops.push("m");
+			if (endsLine && row.startCol === 0 && erasable === before) ops.push("e");
+		}
+		return {
+			before: erasable,
+			after: visibleWidth(afterText),
+			// The row holds rowWidth cells of text, plus the cell the caret sits in past its end.
+			room: rowWidth + 1 - before,
+			ops: ops.join(""),
+			...(excluded ? { excluded } : {}),
+		};
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {

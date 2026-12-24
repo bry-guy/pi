@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Local echo hints ([OSC 7600](https://github.com/bry-guy/ghossh/blob/main/spec/local-echo-hints.md)): the TUI asks at startup whether the terminal supports them, and then tells it with every frame what typing does at the caret of the focused `Editor` or `Input`. A supporting terminal draws typing at once instead of after a round trip, which is what a prompt over SSH waits for. Terminals that do not answer the query get nothing. Hints stop while an overlay is open, while nothing with a text field has the focus, and before another program uses the terminal
+
 ## [1.11.0] - 2026-12-21
 
 ### Breaking Changes
